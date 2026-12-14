@@ -1,0 +1,79 @@
+#!/bin/bash
+# uz801-firstboot - jednorazowa personalizacja swiezo zainstalowanego obrazu UZ801.
+# Uruchamiany przez uz801-firstboot.service, dopoki istnieje /var/lib/uz801-firstboot/pending.
+#  1. klucz SSH osoby instalujacej z linii polecen jadra (uz801.key=TYP,BASE64)
+#  2. haslo uzytkownika: domyslne 1234567890, zmiana wymuszona przy pierwszym logowaniu (PAM)
+#  3. losowa nazwa i haslo hotspotu Wi-Fi        -> /home/user/hotspot-haslo.txt
+#  4. plik wymiany /swapfile (512 MiB)
+# Nowe klucze hosta SSH tworzy regen-ssh-hostkeys.service, nowy machine-id - systemd.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+STATE=/var/lib/uz801-firstboot
+LOG=/var/log/uz801-firstboot.log
+U=user
+H=/home/$U
+exec >>"$LOG" 2>&1
+echo "== uz801-firstboot $(date -Is)"
+
+[ -e "$STATE/pending" ] || { echo "brak $STATE/pending - nic do zrobienia"; exit 0; }
+id "$U" >/dev/null
+
+rand() { # rand DLUGOSC ZNAKI - przerywa (zamiast petli bez konca), gdy brak zrodla losowosci
+    local out="" _
+    [ -r /dev/urandom ] || { echo "BLAD: brak /dev/urandom" >&2; return 1; }
+    for _ in 1 2 3 4 5 6 7 8; do
+        out+=$(head -c 512 /dev/urandom | tr -dc "$2")
+        [ "${#out}" -ge "$1" ] && { printf '%s' "${out:0:$1}"; return 0; }
+    done
+    echo "BLAD: za malo znakow z /dev/urandom" >&2
+    return 1
+}
+
+# 1. klucz SSH ----------------------------------------------------------------------------
+KEYARG=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^uz801\.key=//p' | tail -1)
+if [ -n "$KEYARG" ]; then
+    KTYPE=${KEYARG%%,*}
+    KBLOB=${KEYARG#*,}
+    case "$KTYPE" in ssh-ed25519|sk-ssh-ed25519@openssh.com) ;; *) KTYPE="" ;; esac
+    if [ -n "$KTYPE" ] && [[ "$KBLOB" =~ ^[A-Za-z0-9+/]+=*$ ]] && [ "${#KBLOB}" -le 400 ]; then
+        install -d -m 700 -o "$U" -g "$U" "$H/.ssh"
+        printf '%s %s uz801-instalacja\n' "$KTYPE" "$KBLOB" > "$H/.ssh/authorized_keys"
+        chown "$U:$U" "$H/.ssh/authorized_keys"
+        chmod 600 "$H/.ssh/authorized_keys"
+        echo "klucz SSH zainstalowany ($KTYPE)"
+    else
+        echo "OSTRZEZENIE: niepoprawny uz801.key - klucz pominiety"
+    fi
+else
+    echo "brak uz801.key - logowanie haslem domyslnym (zmiana wymuszona) albo kluczem dodanym pozniej"
+fi
+
+# 3. hotspot Wi-Fi ------------------------------------------------------------------------
+NMF=/etc/NetworkManager/system-connections/hotspot.nmconnection
+if [ -f "$NMF" ]; then
+    SSID="WLAN-$(rand 4 'A-F0-9')" || exit 1
+    PSK=$(rand 20 'A-HJ-NP-Za-km-z2-9') || exit 1
+    sed -i -e "s/^ssid=.*/ssid=$SSID/" -e "s/^psk=.*/psk=$PSK/" "$NMF"
+    grep -q "^ssid=$SSID$" "$NMF" && grep -q "^psk=$PSK$" "$NMF"
+    chmod 600 "$NMF"
+    printf 'Hotspot Wi-Fi\nSSID:  %s\nHaslo: %s\nAdres modemu w Wi-Fi: 192.168.100.1\n' "$SSID" "$PSK" > "$H/hotspot-haslo.txt"
+    chown "$U:$U" "$H/hotspot-haslo.txt"
+    chmod 600 "$H/hotspot-haslo.txt"
+    unset PSK
+    echo "hotspot: SSID $SSID, nowe haslo"
+fi
+
+# 4. plik wymiany -------------------------------------------------------------------------
+if [ ! -s /swapfile ]; then
+    rm -f /swapfile
+    dd if=/dev/zero of=/swapfile bs=1M count=512 status=none
+    chmod 600 /swapfile
+    mkswap /swapfile >/dev/null
+    echo "utworzono /swapfile"
+fi
+
+rm -f "$STATE/pending"
+sync
+echo "== gotowe"

@@ -1,0 +1,36 @@
+#!/bin/bash
+# uz801-modem-fw - instaluje fabryczny firmware modemu TEGO sticka z kopii jego partycji "modem".
+#
+#   sudo uz801-modem-fw /sciezka/modem.img
+#
+# Kiedy: modem zostaje w trybie "offline" (mmcli: state failed / QMI DeviceNotReady), bo firmware
+# w /lib/firmware pochodzi z innej wersji sticka niz jego dane NV/EFS. Kopie modem.img robi
+# instalator w trybie "pelny" (folder kopia-<numer>) przed zmiana tablicy partycji.
+# Dotychczasowe pliki trafiaja do /var/lib/uz801-modem-fw/kopia-<data>/ (z undo.sh).
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[ "$(id -u)" = 0 ] || { echo "uruchom przez sudo" >&2; exit 1; }
+IMG=${1:?podaj sciezke do modem.img}
+[ -s "$IMG" ] || { echo "brak pliku $IMG" >&2; exit 1; }
+
+MNT=$(mktemp -d)
+trap 'umount "$MNT" 2>/dev/null || true; rmdir "$MNT"' EXIT
+mount -o ro,loop,noexec,nosuid,nodev -t vfat "$IMG" "$MNT"
+SRC=$MNT/image
+[ -s "$SRC/modem.mdt" ] && [ -s "$SRC/mba.mbn" ] || { echo "w obrazie brak image/modem.mdt lub image/mba.mbn" >&2; exit 1; }
+REV=$(grep -aohE 'UZ801_[A-Za-z0-9_.]+' "$SRC"/modem.b* 2>/dev/null | head -1 || true)
+REV=${REV:-nieznana}
+echo "firmware w obrazie: $REV"
+
+B=/var/lib/uz801-modem-fw/kopia-$(date +%Y%m%d-%H%M%S)
+mkdir -p "$B"
+cd /lib/firmware
+cp -a mba.mbn modem.mdt modem.b* "$B/"
+printf '#!/bin/bash\nset -euo pipefail\ncd /lib/firmware\nrm -f mba.mbn modem.mdt modem.b*\ncp -a %s/mba.mbn %s/modem.mdt %s/modem.b* /lib/firmware/\necho "przywrocono - uruchom ponownie: sudo systemctl reboot"\n' "$B" "$B" "$B" > "$B/undo.sh"
+chmod 700 "$B/undo.sh"
+
+rm -f mba.mbn modem.mdt modem.b*
+install -m 0644 -o root -g root "$SRC/mba.mbn" "$SRC/modem.mdt" "$SRC"/modem.b* /lib/firmware/
+sync
+echo "zainstalowano. Poprzedni firmware: $B (cofniecie: sudo $B/undo.sh)"
+echo "Uruchom ponownie: sudo systemctl reboot"

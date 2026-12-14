@@ -1,0 +1,9 @@
+# Files are stored byte for byte: SHA256SUMS must match on every system and git setting.
+* -text
+*.part* binary
+*.img binary
+*.bin binary
+*.mbn binary
+*.exe binary
+*.dll binary
+*.zip binary

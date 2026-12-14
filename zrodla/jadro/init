@@ -1,0 +1,41 @@
+#!/bin/busybox sh
+# Ratunek UZ801: przywraca dowiazanie /lib -> usr/lib na rootfs (zastapione przez tar) i startuje system.
+/bin/busybox mkdir -p /proc /sys /dev /root /bin
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+L=/rescue.log
+echo "rescue start $(cat /proc/uptime)" > $L
+i=0; while [ ! -b /dev/mmcblk0p14 ] && [ $i -lt 40 ]; do sleep 1; i=$((i+1)); done
+mount -t ext4 -o rw /dev/mmcblk0p14 /root >> $L 2>&1 || { echo "mount nieudany" >> $L; cat $L > /dev/kmsg; exec sh; }
+cd /root
+if [ -f etc/debian_version ] && [ -d usr/lib/aarch64-linux-gnu ]; then
+  if [ -d lib ] && [ ! -L lib ]; then
+    echo "lib jest katalogiem - naprawa" >> $L
+    find lib -maxdepth 3 >> $L
+    mkdir -p usr/lib/modules
+    for d in lib/modules/*; do
+      [ -e "$d" ] || continue
+      n=$(basename "$d")
+      if [ -e "usr/lib/modules/$n" ]; then echo "pomijam $n (juz jest w usr/lib/modules)" >> $L
+      else mv "$d" usr/lib/modules/ && echo "przeniesiono modules/$n" >> $L; fi
+    done
+    # nic nie kasujemy: reszta (jesli jest) zostaje w lib.rescue-backup
+    mv lib lib.rescue-backup
+    ln -s usr/lib lib
+    echo "naprawiono: $(ls -ld lib)" >> $L
+  else
+    echo "lib w porzadku: $(ls -ld lib)" >> $L
+  fi
+else
+  echo "to nie wyglada na rootfs Debiana - nic nie zmieniam" >> $L
+fi
+mkdir -p var/log/hardening-2026
+cat $L >> var/log/hardening-2026/rescue.log
+sync
+cd /
+cat $L > /dev/kmsg
+umount /proc /sys 2>/dev/null
+exec switch_root /root /sbin/init

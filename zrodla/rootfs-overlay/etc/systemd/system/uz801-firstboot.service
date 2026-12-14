@@ -1,0 +1,15 @@
+[Unit]
+Description=UZ801: jednorazowa personalizacja po instalacji (klucz SSH, hasla, hotspot, swap)
+DefaultDependencies=no
+ConditionPathExists=/var/lib/uz801-firstboot/pending
+After=systemd-remount-fs.service
+Before=swapfile.swap swap.target sysinit.target NetworkManager.service ssh.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/uz801-firstboot
+RemainAfterExit=yes
+TimeoutStartSec=5min
+
+[Install]
+WantedBy=sysinit.target
